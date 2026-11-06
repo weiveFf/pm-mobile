@@ -21,6 +21,7 @@
             v-if="route === 'reassign'"
             v-model="newDeptId"
             :depts="reassignDeptFlat"
+            :before-select="beforeReassignDeptSelect"
             placeholder="请选择转派部门（树形）"
           />
 
@@ -56,6 +57,11 @@ import { approveSalesTechAudit, rejectSalesTechAudit } from '@/api/after-sales.j
 import { normalizeDeptList, normalizeUserList } from '@/utils/apiResponse.js'
 import { isSkippedDeptName } from '@/utils/deptDisplay.js'
 import DeptTreePicker from '@/components/dept-tree-picker/dept-tree-picker.vue'
+import {
+  buildDeptMapFromRows,
+  isDeptBlockedByHandlerName,
+  SELECT_CHILD_DEPT_TIP
+} from '@/utils/feedbackDeptSelect.js'
 import DeptUserTreePicker from '@/components/dept-user-tree-picker/dept-user-tree-picker.vue'
 
 const TECH_SERVICE_DEPT_ID = 288
@@ -66,6 +72,7 @@ const remark = ref('')
 const submitting = ref(false)
 const route = ref('reassign')
 const reassignDeptFlat = ref([])
+const reassignDeptMap = ref({})
 const techDeptFlat = ref([])
 const techUsers = ref([])
 const newDeptId = ref(undefined)
@@ -90,6 +97,8 @@ async function loadOptions() {
     listUser({ pageNum: 1, pageSize: 500, status: '0' })
   ])
   const rows = normalizeDeptList(deptRes)
+  const map = buildDeptMapFromRows(rows)
+  reassignDeptMap.value = map
   reassignDeptFlat.value = rows
     .filter((d) => !isSkippedDeptName(d.deptName))
     .map((d) => ({
@@ -107,9 +116,20 @@ function onRoute(e) {
   route.value = e.detail.value === 'internal' ? 'internal' : 'reassign'
 }
 
+function beforeReassignDeptSelect(node) {
+  if (node && isDeptBlockedByHandlerName(reassignDeptMap.value, node.deptId)) {
+    uni.showToast({ title: SELECT_CHILD_DEPT_TIP, icon: 'none' })
+    return false
+  }
+  return true
+}
+
 async function doApprove() {
   if (route.value === 'reassign' && !newDeptId.value) {
     return uni.showToast({ title: '请选择转派部门', icon: 'none' })
+  }
+  if (route.value === 'reassign' && isDeptBlockedByHandlerName(reassignDeptMap.value, newDeptId.value)) {
+    return uni.showToast({ title: SELECT_CHILD_DEPT_TIP, icon: 'none' })
   }
   if (route.value === 'internal' && !newTheFirstHandlerId.value) {
     return uni.showToast({ title: '请选择内部处理人', icon: 'none' })

@@ -205,7 +205,12 @@ import {
 } from '@/utils/afterSalesExt.js'
 import { getUrgencyLabel, getUrgencyTone } from '@/utils/urgencyDisplay.js'
 import { normalizeDeptList, normalizeUserList } from '@/utils/apiResponse.js'
-import { buildTechRdSubtreeIdSet, filterDeptsExcludeTechRdForCreate } from '@/utils/feedbackDeptSelect.js'
+import {
+  buildTechRdSubtreeIdSet,
+  findNearestDeptWithLeader as findNearestDeptWithLeaderInMap,
+  isCreateFeedbackDeptBlocked,
+  SELECT_CHILD_DEPT_TIP
+} from '@/utils/feedbackDeptSelect.js'
 import { buildRichHtml, hasMediaInHtml } from '@/utils/richText.js'
 import DeptTreePicker from '@/components/dept-tree-picker/dept-tree-picker.vue'
 import ImageUploader from '@/components/image-uploader/image-uploader.vue'
@@ -384,16 +389,7 @@ function userDisplayName(u) {
 }
 
 function findNearestDeptWithLeader(currentDeptId) {
-  if (!currentDeptId && currentDeptId !== 0) return null
-  const deptId = Number(currentDeptId)
-  if (!Number.isFinite(deptId) || deptId <= 0) return null
-  const dept = deptMap.value[deptId]
-  if (!dept) return null
-  const leaderId = Number(dept.leader || 0)
-  if (leaderId > 0) return dept
-  const parentId = Number(dept.parentId || 0)
-  if (parentId > 0) return findNearestDeptWithLeader(parentId)
-  return null
+  return findNearestDeptWithLeaderInMap(deptMap.value, currentDeptId)
 }
 
 function applyDeptHandlers(deptId) {
@@ -420,25 +416,8 @@ const handlerPairDisplay = computed(() => {
   return a || b
 })
 
-const BLOCKED_FEEDBACK_HANDLER_NAMES = ['肖秋贵']
-const SELECT_CHILD_DEPT_TIP = '请选择下属子部门进行反馈'
-
-function isBlockedHandlerPersonName(name) {
-  const n = String(name || '').trim()
-  if (!n) return false
-  return BLOCKED_FEEDBACK_HANDLER_NAMES.some((x) => n === x || n.indexOf(x) >= 0)
-}
-
-function isDeptBlockedByHandlerName(deptId) {
-  const dept = findNearestDeptWithLeader(deptId)
-  if (!dept) return false
-  const names = [
-    dept.viewInfo && dept.viewInfo.firstContactNameText,
-    dept.viewInfo && dept.viewInfo.leaderNameText,
-    dept.firstContactUserName,
-    dept.leaderName
-  ]
-  return names.some((n) => isBlockedHandlerPersonName(n))
+function isCreateDeptSelectionBlocked(deptId) {
+  return isCreateFeedbackDeptBlocked(deptMap.value, techRdSubtreeIds.value, deptId)
 }
 
 function isUnderTechRoot(dept, rootId) {
@@ -463,7 +442,7 @@ const handlerDeptFlat = computed(() => {
     const root = techServiceDeptId.value
     list = rows.filter((d) => isUnderTechRoot(d, root))
   }
-  return filterDeptsExcludeTechRdForCreate(list, techRdSubtreeIds.value)
+  return list
 })
 
 const techDeptDefaultExpandedIds = computed(() => {
@@ -527,7 +506,7 @@ function onProblem(e) {
 }
 
 function beforeDeptSelect(node) {
-  if (node && isDeptBlockedByHandlerName(node.deptId)) {
+  if (node && isCreateDeptSelectionBlocked(node.deptId)) {
     uni.showToast({ title: SELECT_CHILD_DEPT_TIP, icon: 'none' })
     return false
   }
@@ -559,7 +538,7 @@ function validateBasic() {
   if (!form.abnormalType) return '请选择异常类型'
   if (problemOptions.value.length && !form.problemType) return '请选择问题类型'
   if (!form.deptId) return '请选择处理部门'
-  if (isDeptBlockedByHandlerName(form.deptId)) return SELECT_CHILD_DEPT_TIP
+  if (isCreateDeptSelectionBlocked(form.deptId)) return SELECT_CHILD_DEPT_TIP
   if (!form.demandFinishTime) return '请选择期望完成日期'
   if (form.abnormalType === '客诉') {
     if (!form.complaintDeptId && !form.complaintUserId) return '请选择被投诉部门或被投诉人'

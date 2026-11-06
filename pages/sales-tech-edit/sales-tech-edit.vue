@@ -138,6 +138,7 @@
               v-if="auditRoute === 'reassign'"
               v-model="auditNewDeptId"
               :depts="reassignDeptFlat"
+              :before-select="beforeReassignDeptSelect"
               placeholder="请选择转派部门（树形）"
             />
             <text v-if="auditRoute === 'internal'" class="label required">内部处理人</text>
@@ -185,6 +186,11 @@ import { normalizeDeptList, normalizeUserList } from '@/utils/apiResponse.js'
 import { buildRichHtml, hasMediaInHtml, extractImageSrcs } from '@/utils/richText.js'
 import { stripHtml } from '@/utils/feedbackWorkflow.js'
 import { isSkippedDeptName } from '@/utils/deptDisplay.js'
+import {
+  buildDeptMapFromRows,
+  isDeptBlockedByHandlerName,
+  SELECT_CHILD_DEPT_TIP
+} from '@/utils/feedbackDeptSelect.js'
 import DeptTreePicker from '@/components/dept-tree-picker/dept-tree-picker.vue'
 import DeptUserTreePicker from '@/components/dept-user-tree-picker/dept-user-tree-picker.vue'
 import ImageUploader from '@/components/image-uploader/image-uploader.vue'
@@ -203,6 +209,7 @@ const auditNewDeptId = ref(undefined)
 const auditNewHandlerId = ref(undefined)
 const auditRemark = ref('')
 const reassignDeptFlat = ref([])
+const reassignDeptMap = ref({})
 const techDeptFlat = ref([])
 const techUsers = ref([])
 
@@ -397,6 +404,8 @@ function collectTechDeptIdSet(rows, rootId) {
 
 async function loadAuditOptions() {
   const rows = deptFlat.value || []
+  const map = buildDeptMapFromRows(rows)
+  reassignDeptMap.value = map
   reassignDeptFlat.value = rows
     .filter((d) => !isSkippedDeptName(d.deptName))
     .map((d) => ({
@@ -412,9 +421,20 @@ function onAuditRoute(e) {
   auditRoute.value = e.detail.value === 'internal' ? 'internal' : 'reassign'
 }
 
+function beforeReassignDeptSelect(node) {
+  if (node && isDeptBlockedByHandlerName(reassignDeptMap.value, node.deptId)) {
+    uni.showToast({ title: SELECT_CHILD_DEPT_TIP, icon: 'none' })
+    return false
+  }
+  return true
+}
+
 function validateAuditStep() {
   if (!combined.value || flow.value === 'resubmit') return ''
   if (auditRoute.value === 'reassign' && !auditNewDeptId.value) return '请选择转派部门'
+  if (auditRoute.value === 'reassign' && isDeptBlockedByHandlerName(reassignDeptMap.value, auditNewDeptId.value)) {
+    return SELECT_CHILD_DEPT_TIP
+  }
   if (auditRoute.value === 'internal' && !auditNewHandlerId.value) return '请选择内部处理人'
   return ''
 }

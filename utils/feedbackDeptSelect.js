@@ -1,4 +1,4 @@
-/** 创建反馈：处理部门中排除技术研发部（转派等其它入口不受影响） */
+/** 创建反馈：技术研发部本节点不可选（选中提示，不禁用树节点；转派不受影响） */
 
 export const TECH_RD_DEPT_NAME = '技术研发部'
 
@@ -53,13 +53,54 @@ export function buildTechRdSubtreeIdSet(deptMap) {
   return idSet
 }
 
-export function filterDeptsExcludeTechRdForCreate(deptRows, idSet) {
-  if (!idSet) return deptRows || []
-  const rows = deptRows || []
-  const out = []
-  for (let i = 0; i < rows.length; i++) {
-    const d = rows[i]
-    if (!idSet[Number(d.deptId)]) out.push(d)
-  }
-  return out
+export function isTechRdSubtreeDeptId(idSet, deptId) {
+  if (!idSet) return false
+  const id = Number(deptId)
+  return Number.isFinite(id) && id > 0 && !!idSet[id]
+}
+
+export function isCreateFeedbackDeptBlocked(deptMap, techRdIdSet, deptId) {
+  return isDeptBlockedByHandlerName(deptMap, deptId) || isTechRdSubtreeDeptId(techRdIdSet, deptId)
+}
+
+export const BLOCKED_FEEDBACK_HANDLER_NAMES = ['肖秋贵']
+export const SELECT_CHILD_DEPT_TIP = '请选择下属子部门进行反馈'
+
+export function isBlockedHandlerPersonName(name) {
+  const n = String(name || '').trim()
+  if (!n) return false
+  return BLOCKED_FEEDBACK_HANDLER_NAMES.some((x) => n === x || n.indexOf(x) >= 0)
+}
+
+export function findNearestDeptWithLeader(deptMap, currentId) {
+  if (currentId == null || currentId === '') return null
+  const deptId = Number(currentId)
+  if (!Number.isFinite(deptId) || deptId <= 0) return null
+  const dept = deptMap[deptId] || deptMap[String(deptId)]
+  if (!dept) return null
+  const leaderId = Number(dept.leader || 0)
+  if (leaderId > 0) return dept
+  const parentId = Number(dept.parentId || 0)
+  if (parentId > 0) return findNearestDeptWithLeader(deptMap, parentId)
+  return null
+}
+
+export function isDeptBlockedByHandlerName(deptMap, deptId) {
+  const dept = findNearestDeptWithLeader(deptMap, deptId)
+  if (!dept) return false
+  const names = [
+    dept.viewInfo && dept.viewInfo.firstContactNameText,
+    dept.viewInfo && dept.viewInfo.leaderNameText,
+    dept.firstContactUserName,
+    dept.leaderName
+  ]
+  return names.some((n) => isBlockedHandlerPersonName(n))
+}
+
+export function buildDeptMapFromRows(deptRows) {
+  const map = {}
+  ;(deptRows || []).forEach((d) => {
+    map[d.deptId] = d
+  })
+  return map
 }

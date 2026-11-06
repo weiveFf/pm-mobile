@@ -1228,7 +1228,10 @@ function goChangeRecipient() {
   uni.navigateTo({ url: '/pages/change-recipient/change-recipient?id=' + id.value })
 }
 function goReassign() {
-  uni.navigateTo({ url: '/pages/reassign-dept/reassign-dept?id=' + id.value })
+  const deptId = fb.value?.deptId ?? fb.value?.DeptId
+  let url = '/pages/reassign-dept/reassign-dept?id=' + id.value
+  if (deptId != null && deptId !== '') url += '&deptId=' + deptId
+  uni.navigateTo({ url })
 }
 function goDelay() {
   uni.navigateTo({ url: '/pages/delay/delay?id=' + id.value })
