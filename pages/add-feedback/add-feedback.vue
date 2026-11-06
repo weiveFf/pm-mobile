@@ -205,6 +205,7 @@ import {
 } from '@/utils/afterSalesExt.js'
 import { getUrgencyLabel, getUrgencyTone } from '@/utils/urgencyDisplay.js'
 import { normalizeDeptList, normalizeUserList } from '@/utils/apiResponse.js'
+import { buildTechRdSubtreeIdSet, filterDeptsExcludeTechRdForCreate } from '@/utils/feedbackDeptSelect.js'
 import { buildRichHtml, hasMediaInHtml } from '@/utils/richText.js'
 import DeptTreePicker from '@/components/dept-tree-picker/dept-tree-picker.vue'
 import ImageUploader from '@/components/image-uploader/image-uploader.vue'
@@ -304,6 +305,7 @@ const form = reactive({
 const deptTree = ref([])
 const deptFlat = ref([])
 const deptMap = ref({})
+const techRdSubtreeIds = ref(null)
 const userList = ref([])
 const complaintDeptIndex = ref(-1)
 const complaintUserIndex = ref(-1)
@@ -454,9 +456,14 @@ function isUnderTechRoot(dept, rootId) {
 
 const handlerDeptFlat = computed(() => {
   const rows = deptFlat.value || []
-  if (!needsSalesTechAudit.value) return rows
-  const root = techServiceDeptId.value
-  return rows.filter((d) => isUnderTechRoot(d, root))
+  let list
+  if (!needsSalesTechAudit.value) {
+    list = rows
+  } else {
+    const root = techServiceDeptId.value
+    list = rows.filter((d) => isUnderTechRoot(d, root))
+  }
+  return filterDeptsExcludeTechRdForCreate(list, techRdSubtreeIds.value)
 })
 
 const techDeptDefaultExpandedIds = computed(() => {
@@ -714,6 +721,7 @@ async function loadData() {
       const id = Number(d.deptId)
       if (id > 0) deptMap.value[id] = d
     })
+    techRdSubtreeIds.value = buildTechRdSubtreeIdSet(deptMap.value)
 
     userList.value = normalizeUserList(userRes)
 
