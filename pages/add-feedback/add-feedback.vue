@@ -57,7 +57,8 @@
                 :before-select="beforeDeptSelect"
                 @change="onDept"
               />
-              <text v-if="deptLockHint" class="hint warn">{{ deptLockHint }}</text>
+              <text v-if="deptRouteEmptyHint" class="hint warn">{{ deptRouteEmptyHint }}</text>
+              <text v-else-if="deptLockHint" class="hint warn">{{ deptLockHint }}</text>
               <text v-else-if="handlerPairDisplay && handlerPairDisplay !== '-'" class="hint">
                 处理人/负责人：{{ handlerPairDisplay }}
               </text>
@@ -97,7 +98,7 @@
           <text class="card-foot">被投诉部门与被投诉人至少填一项</text>
         </view>
 
-        <!-- 售后：扩展字段（含销售预审，创建必填；完善阶段可再改） -->
+        <!-- 售后：扩展字段（创建必填，与 PC 一致） -->
         <view v-if="form.abnormalType === '售后'" class="pm-card form-card">
           <text class="card-title">售后信息</text>
           <view class="field-stack">
@@ -209,7 +210,10 @@ import {
   buildTechRdSubtreeIdSet,
   findNearestDeptWithLeader as findNearestDeptWithLeaderInMap,
   isCreateFeedbackDeptBlocked,
-  SELECT_CHILD_DEPT_TIP
+  isDeptUnderRoot,
+  isTechServiceRootDeptId,
+  SELECT_CHILD_DEPT_TIP,
+  TECH_SERVICE_ROOT_DEPT_TIP
 } from '@/utils/feedbackDeptSelect.js'
 import { buildRichHtml, hasMediaInHtml } from '@/utils/richText.js'
 import DeptTreePicker from '@/components/dept-tree-picker/dept-tree-picker.vue'
@@ -326,16 +330,55 @@ const occurrenceEndTime = ref('23:59')
 
 const QUALITY_DEPT_NAME = '品质部'
 const SALES_TECH_ABNORMAL_TYPES = new Set(['安装', '售后', '客诉'])
-const salesTechPolicy = ref({ requiresTechAudit: false, techServiceDeptId: 288 })
+const salesTechPolicy = ref({
+  requiresTechAudit: false,
+  requiresDirectTechAudit: false,
+  requiresDeliveryCommerceComplete: false,
+  techServiceDeptId: 288
+})
 
-const needsSalesTechAudit = computed(() => {
+const needsMarketingTechComplete = computed(() => {
   return (
     salesTechPolicy.value.requiresTechAudit &&
     SALES_TECH_ABNORMAL_TYPES.has(String(form.abnormalType || '').trim())
   )
 })
 
+const needsSalesTechAudit = needsMarketingTechComplete
+
+const needsDirectTechAudit = computed(() => {
+  const t = String(form.abnormalType || '').trim()
+  return salesTechPolicy.value.requiresDirectTechAudit && (t === '安装' || t === '售后')
+})
+
+const needsDeliveryRoute = computed(() => {
+  return salesTechPolicy.value.requiresDeliveryCommerceComplete && String(form.abnormalType || '').trim() === '交货'
+})
+
+const needsCommerceSupplyChainCreate = computed(() => needsDeliveryRoute.value)
+
+const needsTechServiceDeptTree = computed(() => {
+  const t = String(form.abnormalType || '').trim()
+  return needsMarketingTechComplete.value || (needsDirectTechAudit.value && t !== '安装')
+})
+
 const techServiceDeptId = computed(() => Number(salesTechPolicy.value.techServiceDeptId || 288))
+
+const commerceDeptId = computed(() => {
+  const found = deptFlat.value.find((d) => String(d.deptName || '').includes('商务部'))
+  return found ? Number(found.deptId) : undefined
+})
+
+const supplyChainDeptId = computed(() => {
+  const found = deptFlat.value.find((d) => String(d.deptName || '').includes('供应链'))
+  return found ? Number(found.deptId) : undefined
+})
+
+const deptSelectHint = computed(() => {
+  if (needsDeliveryRoute.value) return '请选择供应链或其下属部门'
+  if (needsCommerceSupplyChainCreate.value) return '请选择商务部或其下属部门'
+  return ''
+})
 
 const today = (() => {
   const d = new Date()
@@ -357,17 +400,23 @@ const qualityDeptId = computed(() => {
   return found ? Number(found.deptId) : undefined
 })
 
+/** 仅营销外客诉锁品质部；技术预审/交货须在子树内自选 */
 const isDeptLocked = computed(() => {
-  if (needsSalesTechAudit.value) return false
+  if (needsTechServiceDeptTree.value || needsCommerceSupplyChainCreate.value) return false
   if (!qualityDeptId.value) return false
-  return form.abnormalType === '售后' || form.abnormalType === '客诉'
+  if (form.abnormalType !== '客诉') return false
+  return needsMarketingTechComplete.value === false
 })
 
 const deptLockHint = computed(() => {
-  if (needsSalesTechAudit.value) {
+  if (deptSelectHint.value) return deptSelectHint.value
+  if (needsCommerceSupplyChainCreate.value) {
+    return '请选择商务部或其下属部门'
+  }
+  if (needsTechServiceDeptTree.value) {
     return '请选择技术服务部或其下属部门（默认展开子部门）'
   }
-  if ((form.abnormalType === '售后' || form.abnormalType === '客诉') && !qualityDeptId.value) {
+  if (form.abnormalType === '客诉' && !qualityDeptId.value) {
     return `未找到${QUALITY_DEPT_NAME}，请手动选择`
   }
   if (!isDeptLocked.value) return ''
@@ -420,34 +469,47 @@ function isCreateDeptSelectionBlocked(deptId) {
   return isCreateFeedbackDeptBlocked(deptMap.value, techRdSubtreeIds.value, deptId)
 }
 
-function isUnderTechRoot(dept, rootId) {
-  const id = Number(dept.deptId)
-  const root = Number(rootId)
-  if (!Number.isFinite(id) || id <= 0) return false
-  if (id === root) return true
-  if (Number(dept.parentId) === root) return true
-  const ans = String(dept.ancestors || '')
-    .split(',')
-    .map((s) => Number(String(s).trim()))
-    .filter((n) => n > 0)
-  return ans.includes(root)
-}
-
 const handlerDeptFlat = computed(() => {
   const rows = deptFlat.value || []
-  let list
-  if (!needsSalesTechAudit.value) {
-    list = rows
-  } else {
-    const root = techServiceDeptId.value
-    list = rows.filter((d) => isUnderTechRoot(d, root))
+  if (needsDeliveryRoute.value) {
+    if (!supplyChainDeptId.value) return []
+    const root = supplyChainDeptId.value
+    return rows.filter((d) => isDeptUnderRoot(deptMap.value, d.deptId, root))
   }
-  return list
+  if (needsCommerceSupplyChainCreate.value) {
+    if (!commerceDeptId.value) return []
+    const root = commerceDeptId.value
+    return rows.filter((d) => isDeptUnderRoot(deptMap.value, d.deptId, root))
+  }
+  if (needsTechServiceDeptTree.value) {
+    const root = techServiceDeptId.value
+    let list = rows.filter((d) => isDeptUnderRoot(deptMap.value, d.deptId, root))
+    if (needsMarketingTechComplete.value) {
+      list = list.filter((d) => !isTechServiceRootDeptId(d.deptId, root))
+    }
+    return list
+  }
+  return rows
+})
+
+const deptRouteEmptyHint = computed(() => {
+  if (!needsTechServiceDeptTree.value && !needsCommerceSupplyChainCreate.value) return ''
+  if (handlerDeptFlat.value.length > 0) return ''
+  if (needsDeliveryRoute.value) {
+    return '部门列表中未找到「供应链」，请联系管理员'
+  }
+  return needsCommerceSupplyChainCreate.value
+    ? '部门列表中未找到「商务部」，请联系管理员'
+    : '部门列表中未找到「技术服务部」，请联系管理员'
 })
 
 const techDeptDefaultExpandedIds = computed(() => {
-  if (!needsSalesTechAudit.value) return []
-  const root = Number(techServiceDeptId.value)
+  if (!needsTechServiceDeptTree.value && !needsCommerceSupplyChainCreate.value) return []
+  const root = needsDeliveryRoute.value && supplyChainDeptId.value
+    ? Number(supplyChainDeptId.value)
+    : needsCommerceSupplyChainCreate.value && commerceDeptId.value
+      ? Number(commerceDeptId.value)
+      : Number(techServiceDeptId.value)
   const ids = new Set([root])
   handlerDeptFlat.value.forEach((d) => {
     const id = Number(d.deptId)
@@ -473,13 +535,39 @@ function calcUrgency(dateStr) {
 }
 
 function applyQualityDept() {
-  if (needsSalesTechAudit.value) return
+  if (needsMarketingTechComplete.value || needsDirectTechAudit.value || needsCommerceSupplyChainCreate.value) return
   const id = qualityDeptId.value
   if (!id || !isDeptLocked.value) return
   if (form.deptId !== id) {
     form.deptId = id
     applyDeptHandlers(id)
   }
+}
+
+function syncDeptRouteAfterAbnormalChange() {
+  if (needsDeliveryRoute.value && supplyChainDeptId.value) {
+    const root = supplyChainDeptId.value
+    if (!form.deptId || !isDeptUnderRoot(deptMap.value, form.deptId, root)) {
+      form.deptId = root
+      applyDeptHandlers(form.deptId)
+    }
+  } else if (needsCommerceSupplyChainCreate.value && commerceDeptId.value) {
+    const root = commerceDeptId.value
+    if (!form.deptId || !isDeptUnderRoot(deptMap.value, form.deptId, root)) {
+      form.deptId = root
+      applyDeptHandlers(form.deptId)
+    }
+  } else if (needsTechServiceDeptTree.value) {
+    const root = techServiceDeptId.value
+    if (form.deptId && !isDeptUnderRoot(deptMap.value, form.deptId, root)) {
+      form.deptId = undefined
+      form.theFirstHandlerId = undefined
+      form.interventionPersonnelId = undefined
+    }
+  } else {
+    applyQualityDept()
+  }
+  syncDeptIndex()
 }
 
 function syncDeptIndex() {
@@ -494,10 +582,7 @@ function onAbnormal(e) {
   if (form.abnormalType === '售后' && !form.problemDescription) {
     form.problemDescription = AFTER_SALES_PROBLEM_DESCRIPTION_TEXT
   }
-  nextTick(() => {
-    applyQualityDept()
-    syncDeptIndex()
-  })
+  nextTick(() => syncDeptRouteAfterAbnormalChange())
 }
 
 function onProblem(e) {
@@ -508,6 +593,14 @@ function onProblem(e) {
 function beforeDeptSelect(node) {
   if (node && isCreateDeptSelectionBlocked(node.deptId)) {
     uni.showToast({ title: SELECT_CHILD_DEPT_TIP, icon: 'none' })
+    return false
+  }
+  if (
+    node &&
+    needsMarketingTechComplete.value &&
+    isTechServiceRootDeptId(node.deptId, techServiceDeptId.value)
+  ) {
+    uni.showToast({ title: TECH_SERVICE_ROOT_DEPT_TIP, icon: 'none' })
     return false
   }
   return true
@@ -551,8 +644,27 @@ function validateBasic() {
     const err = validateAfterSalesExt(form.afterSalesExt)
     if (err) return err
   }
-  if (needsSalesTechAudit.value && !form.deptId) {
-    return '请选择技术服务部或其下属部门'
+  if (needsTechServiceDeptTree.value) {
+    if (!form.deptId) return '请选择技术服务部或其下属部门'
+    if (!isDeptUnderRoot(deptMap.value, form.deptId, techServiceDeptId.value)) {
+      return '所选部门须在技术服务部组织范围内'
+    }
+    if (needsMarketingTechComplete.value && isTechServiceRootDeptId(form.deptId, techServiceDeptId.value)) {
+      return TECH_SERVICE_ROOT_DEPT_TIP
+    }
+  }
+  if (needsDeliveryRoute.value) {
+    if (!supplyChainDeptId.value) return '未找到「供应链」组织，无法提交该类型反馈'
+    if (!form.deptId) return '请选择供应链或其下属部门'
+    if (!isDeptUnderRoot(deptMap.value, form.deptId, supplyChainDeptId.value)) {
+      return '所选部门须在供应链组织范围内'
+    }
+  } else if (needsCommerceSupplyChainCreate.value) {
+    if (!commerceDeptId.value) return '未找到「商务部」组织，无法提交该类型反馈'
+    if (!form.deptId) return '请选择商务部或其下属部门'
+    if (!isDeptUnderRoot(deptMap.value, form.deptId, commerceDeptId.value)) {
+      return '所选部门须在商务部组织范围内'
+    }
   }
   return ''
 }
@@ -622,6 +734,9 @@ function prevStep() {
 const confirmMessage = computed(() => {
   const dept = deptMap.value[form.deptId]
   const deptName = dept ? dept.deptName : '所选'
+  if (needsDeliveryRoute.value) {
+    return `您正在提交交货类反馈，处理部门为供应链（${deptName}），由商务部先行审核，通过后由供应链负责人审核并指派处理人。提交后不支持修改，请确认。`
+  }
   const handlers = handlerPairDisplay.value
   return `您正在给${deptName}部门-${handlers}反馈问题。提交后不支持修改，请确认。`
 })
@@ -647,6 +762,21 @@ function submit() {
 }
 
 async function doSubmit() {
+  if (needsDeliveryRoute.value) {
+    if (!supplyChainDeptId.value) {
+      return uni.showToast({ title: '未找到「供应链」组织', icon: 'none' })
+    }
+    if (!form.deptId || !isDeptUnderRoot(deptMap.value, form.deptId, supplyChainDeptId.value)) {
+      return uni.showToast({ title: '所选部门须在供应链组织范围内', icon: 'none' })
+    }
+  } else if (needsCommerceSupplyChainCreate.value) {
+    if (!commerceDeptId.value) {
+      return uni.showToast({ title: '未找到「商务部」组织', icon: 'none' })
+    }
+    if (!form.deptId || !isDeptUnderRoot(deptMap.value, form.deptId, commerceDeptId.value)) {
+      return uni.showToast({ title: '所选部门须在商务部组织范围内', icon: 'none' })
+    }
+  }
   if (submitting.value) return
   submitting.value = true
   try {
@@ -689,9 +819,28 @@ async function loadData() {
     ])
 
     const policyBody = policyRes && (policyRes.data || policyRes)
-    salesTechPolicy.value = policyBody && typeof policyBody === 'object'
-      ? { requiresTechAudit: !!policyBody.requiresTechAudit, techServiceDeptId: policyBody.techServiceDeptId || 288 }
-      : { requiresTechAudit: false, techServiceDeptId: 288 }
+    const inMarketing = !!(policyBody && (policyBody.inMarketingDeptTree ?? policyBody.InMarketingDeptTree))
+    salesTechPolicy.value =
+      policyBody && typeof policyBody === 'object'
+        ? {
+            requiresTechAudit: !!(policyBody.requiresTechAudit ?? policyBody.RequiresTechAudit ?? inMarketing),
+            requiresDirectTechAudit: !!(
+              policyBody.requiresDirectTechAudit ?? policyBody.RequiresDirectTechAudit ?? !inMarketing
+            ),
+            requiresDeliveryCommerceComplete:
+              policyBody.requiresDeliveryCommerceComplete !== false &&
+              policyBody.RequiresDeliveryCommerceComplete !== false,
+            techServiceDeptId: Number(policyBody.techServiceDeptId ?? policyBody.TechServiceDeptId ?? 288)
+          }
+        : {
+            requiresTechAudit: false,
+            requiresDirectTechAudit: false,
+            requiresDeliveryCommerceComplete: true,
+            techServiceDeptId: 288
+          }
+    if (!policyBody) {
+      uni.showToast({ title: '未获取创建策略，请重新进入页面', icon: 'none', duration: 2500 })
+    }
 
     const rows = normalizeDeptList(deptRes)
     deptFlat.value = rows
@@ -708,8 +857,7 @@ async function loadData() {
       uni.showToast({ title: '未获取到有效部门，请检查权限或联系管理员', icon: 'none', duration: 3000 })
     }
 
-    applyQualityDept()
-    syncDeptIndex()
+    syncDeptRouteAfterAbnormalChange()
   } catch (e) {
     // eslint-disable-next-line no-console
     console.error('[add-feedback] loadData error:', e)
@@ -748,10 +896,7 @@ watch(() => form.abnormalType, (val, oldVal) => {
   if (val === '售后' && (!form.problemDescription || form.problemDescription === AFTER_SALES_PROBLEM_DESCRIPTION_TEXT)) {
     form.problemDescription = AFTER_SALES_PROBLEM_DESCRIPTION_TEXT
   }
-  nextTick(() => {
-    applyQualityDept()
-    syncDeptIndex()
-  })
+  nextTick(() => syncDeptRouteAfterAbnormalChange())
 })
 </script>
 

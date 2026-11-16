@@ -1,6 +1,8 @@
 <template>
   <view class="pm-page">
-    <app-nav-bar :title="mode === 'reject' ? '技术服务驳回' : '技术服务审核'" />
+    <app-nav-bar
+      :title="mode === 'reject' ? '审核驳回' : '审核通过'"
+    />
     <view class="form">
       <view class="pm-card">
         <template v-if="mode === 'approve'">
@@ -12,7 +14,7 @@
             </label>
             <label class="radio-item">
               <radio value="internal" :checked="route === 'internal'" color="#0E5F3B" />
-              <text>技术服务部内部指派处理人</text>
+              <text>{{ internalAssignLabel }}</text>
             </label>
           </radio-group>
 
@@ -21,6 +23,7 @@
             v-if="route === 'reassign'"
             v-model="newDeptId"
             :depts="reassignDeptFlat"
+            :default-expanded-dept-ids="reassignDeptRootExpandedIds"
             :before-select="beforeReassignDeptSelect"
             placeholder="请选择转派部门（树形）"
           />
@@ -31,7 +34,7 @@
             v-model="newTheFirstHandlerId"
             :depts="techDeptFlat"
             :users="techUsers"
-            placeholder="按部门树选择处理人"
+            :placeholder="internalAssignPickerPlaceholder"
           />
         </template>
 
@@ -50,23 +53,26 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import { onLoad } from '@dcloudio/uni-app'
 import { listDept, listUser } from '@/api/system.js'
-import { approveSalesTechAudit, rejectSalesTechAudit } from '@/api/after-sales.js'
+import { approveSalesTechAudit, rejectSalesTechAudit, getProductFeedbackById } from '@/api/after-sales.js'
 import { normalizeDeptList, normalizeUserList } from '@/utils/apiResponse.js'
 import { isSkippedDeptName } from '@/utils/deptDisplay.js'
 import DeptTreePicker from '@/components/dept-tree-picker/dept-tree-picker.vue'
 import {
   buildDeptMapFromRows,
   isDeptBlockedByHandlerName,
-  SELECT_CHILD_DEPT_TIP
+  isDeptUnderRoot,
+  SELECT_CHILD_DEPT_TIP,
+  collectDeptFlatRootIds
 } from '@/utils/feedbackDeptSelect.js'
 import DeptUserTreePicker from '@/components/dept-user-tree-picker/dept-user-tree-picker.vue'
 
 const TECH_SERVICE_DEPT_ID = 288
 
 const id = ref('')
+const usesSupplyChainLeaderAudit = ref(false)
 const mode = ref('approve')
 const remark = ref('')
 const submitting = ref(false)
@@ -76,7 +82,14 @@ const reassignDeptMap = ref({})
 const techDeptFlat = ref([])
 const techUsers = ref([])
 const newDeptId = ref(undefined)
+const reassignExcludeDeptId = ref(TECH_SERVICE_DEPT_ID)
 const newTheFirstHandlerId = ref(undefined)
+const processingDeptId = ref(TECH_SERVICE_DEPT_ID)
+const processingDeptName = ref('处理部门')
+
+const reassignDeptRootExpandedIds = computed(() => collectDeptFlatRootIds(reassignDeptFlat.value))
+const internalAssignLabel = computed(() => `${processingDeptName.value}内部指派处理人（仅一次）`)
+const internalAssignPickerPlaceholder = computed(() => `按部门树选择${processingDeptName.value}成员`)
 
 function collectTechDeptIdSet(rows, rootId) {
   const set = new Set([rootId])
@@ -99,17 +112,38 @@ async function loadOptions() {
   const rows = normalizeDeptList(deptRes)
   const map = buildDeptMapFromRows(rows)
   reassignDeptMap.value = map
+  let excludeId = TECH_SERVICE_DEPT_ID
+  if (usesSupplyChainLeaderAudit.value) {
+    const supplyRoot = rows.find((d) => String(d.deptName || '').includes('供应链'))
+    excludeId = supplyRoot ? Number(supplyRoot.deptId) : 0
+  }
+  reassignExcludeDeptId.value = excludeId > 0 ? excludeId : TECH_SERVICE_DEPT_ID
+  excludeId = reassignExcludeDeptId.value
   reassignDeptFlat.value = rows
     .filter((d) => !isSkippedDeptName(d.deptName))
     .map((d) => ({
       ...d,
-      disabled: Number(d.deptId) === TECH_SERVICE_DEPT_ID
+      disabled: Number(d.deptId) === excludeId
     }))
 
-  const techIds = collectTechDeptIdSet(rows, TECH_SERVICE_DEPT_ID)
-  techDeptFlat.value = rows.filter((d) => techIds.has(Number(d.deptId)))
+  let assignRoot = Number(processingDeptId.value) > 0 ? Number(processingDeptId.value) : TECH_SERVICE_DEPT_ID
+  if (usesSupplyChainLeaderAudit.value) {
+    const supplyRoot = rows.find((d) => String(d.deptName || '').includes('供应链'))
+    const supplyRootId = supplyRoot ? Number(supplyRoot.deptId) : 0
+    if (supplyRootId > 0) {
+      const hint = Number(processingDeptId.value)
+      assignRoot = hint > 0 && isDeptUnderRoot(map, hint, supplyRootId) ? hint : supplyRootId
+      processingDeptId.value = assignRoot
+    }
+  } else if (!(assignRoot > 0)) {
+    assignRoot = TECH_SERVICE_DEPT_ID
+  }
+  const assignIds = collectTechDeptIdSet(rows, assignRoot)
+  const assignRow = rows.find((d) => Number(d.deptId) === assignRoot)
+  processingDeptName.value = String(assignRow?.deptName || '').trim() || '处理部门'
+  techDeptFlat.value = rows.filter((d) => assignIds.has(Number(d.deptId)))
 
-  techUsers.value = normalizeUserList(userRes).filter((u) => techIds.has(Number(u.deptId)))
+  techUsers.value = normalizeUserList(userRes).filter((u) => assignIds.has(Number(u.deptId)))
 }
 
 function onRoute(e) {
@@ -168,9 +202,21 @@ async function doReject() {
   }
 }
 
-onLoad((q) => {
+onLoad(async (q) => {
   id.value = q.id || ''
   mode.value = q.mode === 'reject' ? 'reject' : 'approve'
+  try {
+    if (id.value) {
+      const fb = await getProductFeedbackById(id.value)
+      const data = fb?.data || fb
+      const abnormal = String(data?.abnormalType ?? data?.AbnormalType ?? '').trim()
+      usesSupplyChainLeaderAudit.value = abnormal === '交货'
+      const deptId = Number(data?.deptId ?? data?.DeptId)
+      if (deptId > 0) processingDeptId.value = deptId
+    }
+  } catch (e) {
+  void e
+  }
   loadOptions().catch(() => uni.showToast({ title: '选项加载失败', icon: 'none' }))
 })
 </script>

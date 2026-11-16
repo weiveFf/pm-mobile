@@ -132,10 +132,19 @@ function applyDefaultExpanded() {
   })
 }
 
+function expandFirstLevelRootsIfNeeded() {
+  if (expanded.value.size > 0) return
+  const roots = tree.value || []
+  roots.forEach((n) => {
+    if (n?.deptId != null && n.deptId !== '') expanded.value.add(n.deptId)
+  })
+}
+
 function open() {
   if (props.disabled) return
   visible.value = true
   applyDefaultExpanded()
+  expandFirstLevelRootsIfNeeded()
   // 打开时自动展开选中节点路径
   if (props.modelValue) {
     expandPath(tree.value, props.modelValue)

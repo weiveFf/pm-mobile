@@ -35,10 +35,6 @@
         </view>
       </view>
 
-      <view v-if="salesSubDeptCompleteHint" class="flow-hint">
-        <text>{{ salesSubDeptCompleteHint }}</text>
-      </view>
-
       <scroll-view scroll-x class="tabs-scroll" :show-scrollbar="false">
         <view class="tabs">
           <text
@@ -239,12 +235,12 @@
             <view v-if="canReviewDelay" class="dock-btn danger" @click="goDelayReview('reject')">驳回延期</view>
             <view v-if="canAssignRecipient" class="dock-btn" @click="goChangeRecipient">改处理人</view>
             <view v-if="canReassignDept" class="dock-btn" @click="goReassign">改部门</view>
+            <view v-if="canApplyReassignDept" class="dock-btn" @click="goReassignApply">申请改部门</view>
             <view v-if="canComplaintAudit" class="dock-btn warn" @click="goComplaint">客诉审核</view>
-            <view v-if="canCombinedCompleteAndTechAudit" class="dock-btn main" @click="goSalesComplete(true)">完善并通过审核</view>
-            <view v-else-if="canSubmitSalesComplete" class="dock-btn main" @click="goSalesComplete(false)">完善并提交</view>
-            <view v-if="canRejectSalesTechOnComplete" class="dock-btn danger" @click="goSalesTechAudit('reject')">技术服务驳回</view>
-            <view v-if="canReviewSalesTech" class="dock-btn main" @click="goSalesTechAudit('approve')">技术服务通过</view>
-            <view v-if="canReviewSalesTech" class="dock-btn danger" @click="goSalesTechAudit('reject')">技术服务驳回</view>
+            <view v-if="canSubmitSalesComplete" class="dock-btn main" @click="doSubDeptAuditPass">审核通过</view>
+            <view v-if="canSubmitSalesComplete" class="dock-btn danger" @click="goSalesTechAudit('reject')">审核驳回</view>
+            <view v-if="canReviewSalesTech" class="dock-btn main" @click="goSalesTechAudit('approve')">审核通过</view>
+            <view v-if="canReviewSalesTech" class="dock-btn danger" @click="goSalesTechAudit('reject')">审核驳回</view>
             <view v-if="canResubmitSalesTech" class="dock-btn warn" @click="goSalesResubmit">修改重提</view>
           </view>
         </scroll-view>
@@ -265,7 +261,8 @@ import {
   addFeedbackComment,
   markProcessResponded,
   closeProductFeedbackList,
-  withdrawProductFeedbackList
+  withdrawProductFeedbackList,
+  submitSalesSubDeptToTechAudit
 } from '@/api/after-sales.js'
 import { listDept, listUser } from '@/api/system.js'
 import {
@@ -796,6 +793,7 @@ const isRecipientOrIv = computed(() => {
 /* 部门负责人 / 第一接口人映射（判定「本部门负责人」身份用） */
 const deptLeaderByDeptId = ref({})
 const deptFirstContactByDeptId = ref({})
+const supplyChainDeptId = ref(null)
 const deptsLoaded = ref(false)
 
 function scopeDeptId(f) {
@@ -828,6 +826,8 @@ async function loadDeptRoleMap() {
     })
     deptLeaderByDeptId.value = lm
     deptFirstContactByDeptId.value = fm
+    const supply = rows.find((d) => String(d.deptName || '').includes('供应链'))
+    supplyChainDeptId.value = supply ? Number(supply.deptId) : null
     deptsLoaded.value = true
   } catch (e) {
     /* 部门数据拉取失败不阻塞详情 */
@@ -839,16 +839,26 @@ function isUserExactDeptLeaderForFeedback(f, deptId) {
   return parseDeptLeaderUserIds(deptLeaderByDeptId.value[String(deptId)]).includes(uid.value)
 }
 
-function isTechServiceAuditorUser() {
+function isDeptAuditorForDeptId(deptId) {
   const u = uid.value
-  if (!u) return false
-  const leaderIds = parseDeptLeaderUserIds(deptLeaderByDeptId.value[String(TECH_SERVICE_DEPT_ID)])
-  const fcRaw = deptFirstContactByDeptId.value[String(TECH_SERVICE_DEPT_ID)]
+  if (!u || !deptId) return false
+  const leaderIds = parseDeptLeaderUserIds(deptLeaderByDeptId.value[String(deptId)])
+  const fcRaw = deptFirstContactByDeptId.value[String(deptId)]
   const fcId = fcRaw != null && fcRaw !== '' ? Number(fcRaw) : null
   if (leaderIds.includes(u)) return true
   if (fcId != null && u === fcId) return true
   return false
 }
+
+function isTechServiceAuditorUser() {
+  return isDeptAuditorForDeptId(TECH_SERVICE_DEPT_ID)
+}
+
+function isSupplyChainAuditorUser() {
+  return supplyChainDeptId.value ? isDeptAuditorForDeptId(supplyChainDeptId.value) : false
+}
+
+const isDeliveryAbnormal = computed(() => String(fb.value?.abnormalType ?? fb.value?.AbnormalType ?? '').trim() === '交货')
 
 /** getInfo 是否标记为部门负责人/第一接口人；后端未返回时不做限制，避免按钮全部消失 */
 function hasDeptRole() {
@@ -899,20 +909,17 @@ const canSubmitSalesComplete = computed(() => {
   return isUserExactDeptLeaderForFeedback(f, did)
 })
 
-const canCombinedCompleteAndTechAudit = computed(() => {
-  const f = fb.value
-  if (!f || f.isClose || f.isWithdrawn) return false
-  if (!isSalesTechPendingSubDept.value) return false
-  if (f.canCombinedCompleteAndTechAudit === true || f.CanCombinedCompleteAndTechAudit === true) return true
-  return canSubmitSalesComplete.value && isTechServiceAuditorUser()
+const usesSupplyChainLeaderAudit = computed(() => {
+  if (!isSalesTechPendingAudit.value) return false
+  const t = String(fb.value?.abnormalType ?? fb.value?.AbnormalType ?? '').trim()
+  return t === '交货'
 })
-
-const canRejectSalesTechOnComplete = computed(() => canCombinedCompleteAndTechAudit.value)
 
 const canReviewSalesTech = computed(() => {
   const f = fb.value
   if (!f || f.isClose) return false
   if (!isSalesTechPendingAudit.value) return false
+  if (usesSupplyChainLeaderAudit.value) return isSupplyChainAuditorUser()
   return isTechServiceAuditorUser()
 })
 
@@ -927,14 +934,6 @@ const salesTechBlocksNormalWorkflow = computed(
   () =>
     isSalesTechPendingSubDept.value || isSalesTechPendingAudit.value || isSalesTechRejected.value
 )
-
-const salesSubDeptCompleteHint = computed(() => {
-  if (!isSalesTechPendingSubDept.value || canSubmitSalesComplete.value) return ''
-  const f = fb.value
-  if (!f) return ''
-  const deptLabel = f.deptName || '所选子部门'
-  return `待完善：由【${deptLabel}】负责人操作；若未配置负责人，则由向上第一个有负责人的上级部门负责人操作。`
-})
 
 const canRespond = computed(() => {
   if (salesTechBlocksNormalWorkflow.value || isComplaintPending.value) return false
@@ -1011,14 +1010,18 @@ const canAssignRecipient = computed(() => {
   return canOperateDeptWorkflow.value
 })
 const canReassignDept = computed(() => {
+  const f = fb.value
+  if (f?.canUserDirectReassignDept === true || f?.CanUserDirectReassignDept === true) return true
   if (!canAssignRecipient.value) return false
-  // 与后端一致：响应后禁止转派其他部门
-  const anyResponded = (processList.value || []).some((p) => {
-    const r = p.isResponded ?? p.IsResponded
-    const rt = p.respondedTime ?? p.RespondedTime ?? p.responded_time
-    return r === true || r === 1 || rt != null
-  })
-  return !anyResponded
+  const restricted =
+    f?.requiresTechServiceLeaderForReassign === true || f?.RequiresTechServiceLeaderForReassign === true
+  if (restricted) return false
+  return true
+})
+const canApplyReassignDept = computed(() => {
+  if (!canAssignRecipient.value) return false
+  const f = fb.value
+  return f?.canUserApplyReassignDept === true || f?.CanUserApplyReassignDept === true
 })
 const canComplaintAudit = computed(() => {
   const f = fb.value
@@ -1046,7 +1049,17 @@ async function load() {
         canSubmitSalesSubDeptToTechAudit:
           detail.canSubmitSalesSubDeptToTechAudit ?? detail.CanSubmitSalesSubDeptToTechAudit,
         canCombinedCompleteAndTechAudit:
-          detail.canCombinedCompleteAndTechAudit ?? detail.CanCombinedCompleteAndTechAudit
+          detail.canCombinedCompleteAndTechAudit ?? detail.CanCombinedCompleteAndTechAudit,
+        requiresTechServiceLeaderForReassign:
+          detail.requiresTechServiceLeaderForReassign ?? detail.RequiresTechServiceLeaderForReassign,
+        canUserDirectReassignDept:
+          detail.canUserDirectReassignDept ?? detail.CanUserDirectReassignDept,
+        canUserApplyReassignDept:
+          detail.canUserApplyReassignDept ?? detail.CanUserApplyReassignDept,
+        pendingReassignApplyDeptId:
+          detail.pendingReassignApplyDeptId ?? detail.PendingReassignApplyDeptId,
+        pendingReassignApplyDeptName:
+          detail.pendingReassignApplyDeptName ?? detail.PendingReassignApplyDeptName
       }
     }
     processList.value = data.processList || []
@@ -1229,7 +1242,15 @@ function goChangeRecipient() {
 }
 function goReassign() {
   const deptId = fb.value?.deptId ?? fb.value?.DeptId
+  const preset = fb.value?.pendingReassignApplyDeptId ?? fb.value?.PendingReassignApplyDeptId
   let url = '/pages/reassign-dept/reassign-dept?id=' + id.value
+  if (deptId != null && deptId !== '') url += '&deptId=' + deptId
+  if (preset != null && preset !== '' && Number(preset) > 0) url += '&presetDeptId=' + preset
+  uni.navigateTo({ url })
+}
+function goReassignApply() {
+  const deptId = fb.value?.deptId ?? fb.value?.DeptId
+  let url = '/pages/reassign-dept/reassign-dept?id=' + id.value + '&mode=apply'
   if (deptId != null && deptId !== '') url += '&deptId=' + deptId
   uni.navigateTo({ url })
 }
@@ -1242,10 +1263,19 @@ function goDelayReview(mode) {
 function goComplaint() {
   uni.navigateTo({ url: '/pages/complaint-audit/complaint-audit?id=' + id.value })
 }
-function goSalesComplete(combined) {
-  let url = '/pages/sales-tech-edit/sales-tech-edit?id=' + id.value + '&flow=complete'
-  if (combined) url += '&combined=1'
-  uni.navigateTo({ url })
+function doSubDeptAuditPass() {
+  if (!id.value) return
+  uni.showModal({
+    title: '审核通过',
+    content: '通过后进入待处理，反馈内容不可修改。',
+    success: (res) => {
+      if (!res.confirm) return
+      submitSalesSubDeptToTechAudit({ id: Number(id.value) }).then(() => {
+        uni.showToast({ title: '审核已通过', icon: 'success' })
+        load()
+      })
+    }
+  })
 }
 function goSalesResubmit() {
   uni.navigateTo({ url: '/pages/sales-tech-edit/sales-tech-edit?id=' + id.value + '&flow=resubmit' })
@@ -1395,16 +1425,6 @@ onUnmounted(() => {
   font-size: 24rpx;
   color: rgba(255, 255, 255, 0.85);
   line-height: 1.6;
-}
-
-.flow-hint {
-  margin: 0 24rpx 16rpx;
-  padding: 20rpx 24rpx;
-  background: $pm-warn-soft;
-  border-radius: $pm-radius;
-  font-size: 24rpx;
-  line-height: 1.55;
-  color: $pm-warn;
 }
 
 .panel {

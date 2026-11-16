@@ -130,7 +130,7 @@
               </label>
               <label class="radio-item">
                 <radio value="internal" :checked="auditRoute === 'internal'" color="#0E5F3B" />
-                <text>技术服务部内部指派处理人</text>
+                <text>{{ internalAssignLabel }}</text>
               </label>
             </radio-group>
             <text v-if="auditRoute === 'reassign'" class="label required">目标部门</text>
@@ -147,7 +147,7 @@
               v-model="auditNewHandlerId"
               :depts="techDeptFlat"
               :users="techUsers"
-              placeholder="按部门树选择处理人"
+              :placeholder="internalAssignPickerPlaceholder"
             />
             <text class="label">审核说明（可选）</text>
             <textarea v-model="auditRemark" class="textarea" maxlength="2000" placeholder="请输入" />
@@ -212,6 +212,7 @@ const reassignDeptFlat = ref([])
 const reassignDeptMap = ref({})
 const techDeptFlat = ref([])
 const techUsers = ref([])
+const processingDeptName = ref('处理部门')
 
 const form = reactive({
   id: undefined,
@@ -262,6 +263,8 @@ const submitLabel = computed(() => {
   if (combined.value) return '完善并通过审核'
   return '提交技术服务部审核'
 })
+const internalAssignLabel = computed(() => `${processingDeptName.value}内部指派处理人（仅一次）`)
+const internalAssignPickerPlaceholder = computed(() => `按部门树选择${processingDeptName.value}成员`)
 const problemOptions = computed(() => abnormalToProblems[form.abnormalType] || [])
 const problemLabels = computed(() => problemOptions.value.map((p) => p.label))
 const visibleExtFields = computed(() => afterSalesExtFields.filter((f) => f.prop !== 'occurrenceTimeRange'))
@@ -412,9 +415,12 @@ async function loadAuditOptions() {
       ...d,
       disabled: Number(d.deptId) === TECH_SERVICE_DEPT_ID
     }))
-  const techIds = collectTechDeptIdSet(rows, TECH_SERVICE_DEPT_ID)
-  techDeptFlat.value = rows.filter((d) => techIds.has(Number(d.deptId)))
-  techUsers.value = (userList.value || []).filter((u) => techIds.has(Number(u.deptId)))
+  const assignRoot = Number(form.deptId) > 0 ? Number(form.deptId) : TECH_SERVICE_DEPT_ID
+  const assignRow = rows.find((d) => Number(d.deptId) === assignRoot)
+  processingDeptName.value = String(assignRow?.deptName || '').trim() || '处理部门'
+  const assignIds = collectTechDeptIdSet(rows, assignRoot)
+  techDeptFlat.value = rows.filter((d) => assignIds.has(Number(d.deptId)))
+  techUsers.value = (userList.value || []).filter((u) => assignIds.has(Number(u.deptId)))
 }
 
 function onAuditRoute(e) {

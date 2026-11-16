@@ -59,12 +59,49 @@ export function isTechRdSubtreeDeptId(idSet, deptId) {
   return Number.isFinite(id) && id > 0 && !!idSet[id]
 }
 
+export function isDeptUnderRoot(deptMap, deptId, rootId) {
+  const id = Number(deptId)
+  const root = Number(rootId)
+  if (!Number.isFinite(id) || id <= 0 || !Number.isFinite(root) || root <= 0) return false
+  if (id === root) return true
+  const dept = (deptMap || {})[id]
+  if (!dept) return false
+  if (Number(dept.parentId) === root) return true
+  const parts = String(dept.ancestors || '')
+    .split(',')
+    .map((s) => Number(String(s).trim()))
+    .filter((n) => n > 0)
+  return parts.includes(root)
+}
+
 export function isCreateFeedbackDeptBlocked(deptMap, techRdIdSet, deptId) {
   return isDeptBlockedByHandlerName(deptMap, deptId) || isTechRdSubtreeDeptId(techRdIdSet, deptId)
 }
 
 export const BLOCKED_FEEDBACK_HANDLER_NAMES = ['肖秋贵']
 export const SELECT_CHILD_DEPT_TIP = '请选择下属子部门进行反馈'
+export const TECH_SERVICE_ROOT_DEPT_TIP = '请选择技术服务部下属子部门，不可选技术服务部本部门'
+
+export function isTechServiceRootDeptId(deptId, techServiceDeptId = 288) {
+  return Number(deptId) === Number(techServiceDeptId)
+}
+
+export function collectDeptFlatRootIds(rows) {
+  const list = rows || []
+  const idSet = {}
+  for (let i = 0; i < list.length; i++) {
+    idSet[String(list[i].deptId)] = true
+  }
+  const out = []
+  for (let i = 0; i < list.length; i++) {
+    const r = list[i]
+    if (!idSet[String(r.parentId)]) {
+      const id = Number(r.deptId)
+      if (Number.isFinite(id) && id > 0) out.push(id)
+    }
+  }
+  return out
+}
 
 export function isBlockedHandlerPersonName(name) {
   const n = String(name || '').trim()

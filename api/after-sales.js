@@ -98,6 +98,10 @@ export function changeFeedbackRecipient(data) {
   return request({ url: '/afterSales/feedback/changeRecipient', method: 'PUT', data })
 }
 
+export function applyReassignFeedbackDept(data) {
+  return request({ url: '/afterSales/feedback/reassignDept/apply', method: 'PUT', data })
+}
+
 export function reassignFeedbackDept(data) {
   return request({ url: '/afterSales/feedback/reassignDept', method: 'PUT', data })
 }
