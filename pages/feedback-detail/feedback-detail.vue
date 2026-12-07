@@ -191,6 +191,7 @@
           <view class="log-body">
             <text class="log-time">{{ log.time }}</text>
             <text class="log-main">{{ log.main }}</text>
+            <text v-if="log.delayDate" class="log-delay-date">{{ log.delayDate }}</text>
             <view v-if="log.remark" class="log-remark">
               <text class="log-remark-label">留言</text>
               <view
@@ -273,7 +274,7 @@ import {
   isAfterSalesProcessOpen
 } from '@/utils/feedbackWorkflow.js'
 import { getUrgencyLabel, formatDateOnly } from '@/utils/urgencyDisplay.js'
-import { splitFeedbackLogContent } from '@/utils/feedbackLogDisplay.js'
+import { delayDateLabelForLog, splitFeedbackLogContent } from '@/utils/feedbackLogDisplay.js'
 import { afterSalesExtFields, hasAfterSalesExtData, deserializeAfterSalesExt } from '@/utils/afterSalesExt.js'
 import { FEEDBACK_WORKFLOW_STATUS } from '@/constants/feedbackWorkflow.js'
 import { extractArray, normalizeDeptList, normalizeUserList } from '@/utils/apiResponse.js'
@@ -445,11 +446,9 @@ const commentCursor = ref(-1)
 const commentFocus = ref(false)
 
 const mentionList = computed(() => {
-  const me = String(getUserId() || '')
   const list = (mentionUsers.value || []).filter((u) => {
     const uid = String(u.userId || '')
-    const uname = String(u.userName || '').toLowerCase()
-    return uid && uid !== me && uid !== '1' && uname !== 'admin'
+    return !!uid
   })
   const q = String(mentionQuery.value || '').toLowerCase()
   if (!q) return list.slice(0, 30)
@@ -626,13 +625,35 @@ function pickMention(u) {
 function collectMentionIds(text) {
   const t = String(text || '')
   const ids = []
+  const add = (id) => {
+    const n = Number(id)
+    if (!Number.isFinite(n) || n <= 0 || ids.includes(n)) return
+    ids.push(n)
+  }
+  const picked = new Set((mentionUserIds.value || []).map((id) => Number(id)))
+  const me = Number(getUserId() || 0)
+  const byNick = new Map()
   ;(mentionUsers.value || []).forEach((u) => {
-    const name = u.nickName || u.userName || ''
-    if (name && t.includes('@' + name) && !ids.includes(u.userId)) ids.push(u.userId)
+    const nick = String(u.nickName || u.userName || '').trim()
+    const uid = Number(u.userId)
+    if (!nick || !Number.isFinite(uid) || uid <= 0) return
+    if (!byNick.has(nick)) byNick.set(nick, [])
+    byNick.get(nick).push(uid)
   })
-  mentionUserIds.value.forEach((id) => {
-    if (!ids.includes(id)) ids.push(id)
+  byNick.forEach((userIds, nick) => {
+    if (!t.includes('@' + nick)) return
+    if (userIds.length === 1) {
+      add(userIds[0])
+      return
+    }
+    const chosen = userIds.filter((id) => picked.has(id))
+    if (chosen.length) {
+      chosen.forEach(add)
+      return
+    }
+    if (me > 0 && userIds.includes(me)) add(me)
   })
+  picked.forEach(add)
   return ids
 }
 
@@ -657,6 +678,7 @@ const logViews = computed(() =>
       id: log.id,
       time: log.create_time || log.createTime || '',
       main: parts.main,
+      delayDate: delayDateLabelForLog(log, logs.value, fb.value),
       remark: parts.remark,
       remarkIsHtml: isHtml(parts.remark),
       remarkHtml: parts.remark ? rich(parts.remark) : ''
@@ -1978,6 +2000,14 @@ onUnmounted(() => {
   color: $pm-text;
   line-height: 1.6;
   word-break: break-word;
+}
+.log-delay-date {
+  display: block;
+  margin-top: 6rpx;
+  font-size: 26rpx;
+  font-weight: 600;
+  color: #b45309;
+  line-height: 1.5;
 }
 .log-remark {
   margin-top: 12rpx;
